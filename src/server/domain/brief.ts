@@ -1,6 +1,5 @@
 import type {
   AiSummary,
-  Athlete,
   Brief,
   BriefItem,
   ItemFlag,
@@ -12,6 +11,7 @@ import type { Store } from '../data/store.js';
 import type { AiNote, AiProvider, AiRequest } from '../ai/contract.js';
 import { validateAiOutput } from '../ai/contract.js';
 import { detectUntrustedContent, runDeterministic } from './deterministic.js';
+import { buildNameLabels } from './names.js';
 import type { DeterministicContext } from './deterministic.js';
 
 export interface GenerateBriefInput {
@@ -21,23 +21,6 @@ export interface GenerateBriefInput {
   user: StaffUser;
   audienceId: string;
   date: string;
-}
-
-/** Names are replaced before anything leaves the process. */
-function labelAthletes(athleteIds: string[]): Map<string, string> {
-  const map = new Map<string, string>();
-  [...new Set(athleteIds)].sort().forEach((id, i) => map.set(id, `Athlete ${i + 1}`));
-  return map;
-}
-
-function deLabel(text: string, labels: Map<string, string>, athletes: Map<string, Athlete>): string {
-  let out = text;
-  for (const [athleteId, label] of labels) {
-    const name = athletes.get(athleteId)?.name;
-    if (!name) continue;
-    out = out.split(label).join(name);
-  }
-  return out;
 }
 
 export async function generateBrief(input: GenerateBriefInput): Promise<Brief> {
@@ -107,14 +90,19 @@ export async function generateBrief(input: GenerateBriefInput): Promise<Brief> {
   }
 
   // ------------------------------------------------------------------ AI pass
-  const labels = labelAthletes(sources.map((s) => s.athleteId));
+  const labels = buildNameLabels({
+    sourceAthleteIds: sources.map((s) => s.athleteId),
+    athletes: [...athletes.values()],
+    staff: [...users.values()],
+    organizationName: store.getOrganization(user.orgId)?.name ?? null,
+  });
   const notes: AiNote[] = sources.map((s) => ({
     sourceId: s.id,
     department: s.department,
-    athleteLabel: labels.get(s.athleteId) ?? 'Athlete',
+    athleteLabel: labels.athleteLabel(s.athleteId),
     date: s.createdAt.slice(0, 10),
-    text: s.body,
-    requestedAction: s.requestedAction,
+    text: labels.hide(s.body, s.athleteId),
+    requestedAction: s.requestedAction ? labels.hide(s.requestedAction, s.athleteId) : null,
   }));
   const request: AiRequest = {
     huddleDate: date,
@@ -150,7 +138,7 @@ export async function generateBrief(input: GenerateBriefInput): Promise<Brief> {
 
     aiSummaries = envelope.summaries.map((s) => ({
       sourceUpdateId: s.sourceId,
-      summary: deLabel(s.summary, labels, athletes),
+      summary: labels.restore(s.summary),
     }));
 
     const sourceById = new Map(sources.map((s) => [s.id, s]));
@@ -166,14 +154,14 @@ export async function generateBrief(input: GenerateBriefInput): Promise<Brief> {
         section: 'possibleDisagreements',
         origin: 'ai',
         title: `Possible disagreement on ${athleteId ? (athletes.get(athleteId)?.name ?? 'an athlete') : 'an athlete'}`,
-        detail: deLabel(d.description, labels, athletes),
+        detail: labels.restore(d.description),
         sourceUpdateIds: d.sourceIds,
         athleteId,
         reviewState: 'needs_review',
         reviewedBy: null,
         reviewedAt: null,
         reviewNote: null,
-        clarifyingQuestion: deLabel(d.clarifyingQuestion, labels, athletes),
+        clarifyingQuestion: labels.restore(d.clarifyingQuestion),
         relatedDecisionId: null,
         flags,
       });
@@ -184,6 +172,20 @@ export async function generateBrief(input: GenerateBriefInput): Promise<Brief> {
       `The configured provider did not return a usable response (${(err as Error).name}). ` +
       'The brief below is the part computed in code. No provider was substituted.';
   }
+
+  // The model call takes time. If a source was withdrawn, moved or revised while
+  // it ran, or the caller lost access, this brief was never true: do not save it.
+  const caller = store.findUser(user.id);
+  assert(
+    !!caller && canReviewAudience(caller, audience),
+    'approval_required',
+    'Your access changed while the brief was being built.',
+  );
+  const changed = sources.some((s) => {
+    const now = store.getUpdateUnchecked(s.id);
+    return !now || now.status !== 'approved' || now.audienceId !== audienceId || now.body !== s.body;
+  });
+  assert(!changed, 'sources_changed', 'A source changed while the brief was being built. Build it again.', 409);
 
   const brief: Brief = {
     id: briefId,

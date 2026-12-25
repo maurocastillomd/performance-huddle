@@ -5,10 +5,11 @@ import type { Brief } from '../../shared/types.js';
 import { AccessDenied } from '../auth/authorize.js';
 import { approveBrief, generateBrief, reviewBriefItem } from '../domain/brief.js';
 import { asyncRoute, audit, currentUser, requireUser, type ApiContext } from './context.js';
+import { isoDate } from './validation.js';
 
 const createSchema = z.object({
   audienceId: z.string().min(1).max(64),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  date: isoDate.optional(),
 });
 
 const reviewSchema = z.object({
