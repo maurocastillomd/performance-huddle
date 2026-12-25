@@ -49,6 +49,10 @@ With `AI_PROVIDER=mock`, the default, this data does not leave the process. With
 sent to the configured deployment over HTTPS, from the server only. The API key stays in the server
 environment.
 
+Names written inside a note or a requested action are swapped for labels too (`Athlete 4`, `Staff 2`) and
+swapped back in the answer: full names, and first or last names that are capitalised. It is matching, not
+understanding. A nickname, a misspelling, or a surname typed in lower case still gets through.
+
 Note text is still staff writing about identifiable athletes even with the names removed. A club should
 decide deliberately whether it goes to a hosted model at all.
 

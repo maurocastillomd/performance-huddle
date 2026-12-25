@@ -50,7 +50,12 @@ export function parseCookies(header: string | undefined): Record<string, string>
     if (eq < 0) continue;
     const key = part.slice(0, eq).trim();
     const value = part.slice(eq + 1).trim();
-    if (key) out[key] = decodeURIComponent(value);
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(value);
+    } catch {
+      // Another site on the same host can leave a cookie that is not valid encoding. Skip it.
+    }
   }
   return out;
 }

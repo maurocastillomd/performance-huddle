@@ -3,8 +3,8 @@ import { z } from 'zod';
 import type { Decision } from '../../shared/types.js';
 import { AccessDenied, canReviewAudience, hasPermission } from '../auth/authorize.js';
 import { asyncRoute, audit, currentUser, requireUser, type ApiContext } from './context.js';
+import { isoDate } from './validation.js';
 
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.');
 
 const createSchema = z.object({
   audienceId: z.string().min(1).max(64),
@@ -64,11 +64,25 @@ export function decisionsRouter(ctx: ApiContext): Router {
         }
       }
 
+      if (input.athleteId) {
+        const athlete = ctx.store.getAthlete(input.athleteId);
+        if (!athlete || athlete.orgId !== user.orgId) {
+          throw new AccessDenied('athlete_not_found', 'No such athlete on this roster.', 404);
+        }
+      }
+
+      if (input.briefId) {
+        const brief = ctx.store.getBriefVisibleTo(user, input.briefId);
+        if (!brief || brief.audienceId !== input.audienceId) {
+          throw new AccessDenied('brief_not_found', 'No such brief in this audience.', 404);
+        }
+      }
+
       // Sources are re-checked here: a decision may only cite what the caller
       // can read in this audience, whatever the client sent.
       const sourceIds = (input.sourceUpdateIds ?? []).filter((id) => {
         const u = ctx.store.getUpdateVisibleTo(user, id);
-        return !!u && u.audienceId === input.audienceId;
+        return !!u && u.status === 'approved' && u.audienceId === input.audienceId;
       });
 
       let supersedes: Decision | null = null;
@@ -76,6 +90,9 @@ export function decisionsRouter(ctx: ApiContext): Router {
         supersedes = ctx.store.getDecisionVisibleTo(user, input.supersedesDecisionId);
         if (!supersedes || supersedes.audienceId !== input.audienceId) {
           throw new AccessDenied('supersede_denied', 'You can only replace a decision you can read in this audience.', 400);
+        }
+        if (supersedes.status === 'superseded') {
+          throw new AccessDenied('decision_superseded', 'That decision was already replaced. Replace the newer one.', 409);
         }
       }
 

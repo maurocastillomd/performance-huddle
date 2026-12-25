@@ -3,8 +3,8 @@ import { z } from 'zod';
 import type { Update } from '../../shared/types.js';
 import { AccessDenied, canSubmitTo, hasPermission } from '../auth/authorize.js';
 import { asyncRoute, audit, currentUser, requireUser, type ApiContext } from './context.js';
+import { isoDate } from './validation.js';
 
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.');
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM.');
 
 const plannedBlockSchema = z.object({
@@ -158,6 +158,9 @@ export function updatesRouter(ctx: ApiContext): Router {
       if (existing.authorId !== user.id) {
         throw new AccessDenied('not_author', 'Only the author revises an update. Submit a new one instead.');
       }
+      if (existing.status === 'withdrawn') {
+        throw new AccessDenied('update_withdrawn', 'A withdrawn update is a record. Submit a new one instead.', 409);
+      }
       const parsed = reviseSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: 'invalid_body', message: 'A revised body and a note are required.' });
@@ -215,6 +218,9 @@ export function updatesRouter(ctx: ApiContext): Router {
       if (!existing) {
         res.status(404).json({ error: 'not_found', message: 'No such update.' });
         return;
+      }
+      if (existing.status === 'withdrawn') {
+        throw new AccessDenied('update_withdrawn', 'A withdrawn update is a record and stays where it was.', 409);
       }
       const parsed = moveSchema.safeParse(req.body);
       if (!parsed.success) {
